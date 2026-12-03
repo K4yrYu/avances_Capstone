@@ -16,8 +16,27 @@
     if (!root || !form || !input || !messages || !security) return;
 
     const {escapeHtml, safeUrl} = security;
-    const defaultInputPlaceholder = input.placeholder;
-    const initialSuggestionsHtml = suggestions.innerHTML;
+    const inputExamples = [
+      "Ej.: Necesito pintar una habitación de 20 m².",
+      "Ej.: Busco una manguera para lavadora.",
+      "Ej.: Quiero reparar una gotera en el techo.",
+      "Ej.: ¿Qué herramienta necesito para instalar una repisa?",
+      "Ej.: Quiero hacer un piso de cerámica en la cocina.",
+      "Ej.: Busco un adhesivo para reparar una mesa de madera.",
+      "Ej.: Necesito materiales para un quincho estándar.",
+      "Ej.: ¿Qué cañería sirve para agua potable?",
+      "Ej.: Quiero instalar piso flotante en un dormitorio.",
+      "Ej.: Necesito un maestro para reparar mi techo.",
+    ];
+    let inputExampleIndex = Math.floor(Math.random() * inputExamples.length);
+    const updateInputExample = () => {
+      if (!input.value) {
+        input.placeholder = inputExamples[inputExampleIndex];
+      }
+      inputExampleIndex = (inputExampleIndex + 1) % inputExamples.length;
+    };
+    updateInputExample();
+    window.setInterval(updateInputExample, 5000);
     const fallbackImage = safeUrl(root.dataset.placeholderUrl);
     const fallbackMasterImage = safeUrl(root.dataset.masterPlaceholderUrl) || fallbackImage;
     const authenticated = root.dataset.authenticated === "true";
@@ -56,7 +75,7 @@
       }
     }
 
-    function rememberMessage(role, text, products = [], masters = []) {
+    function rememberMessage(role, text, products = [], masters = [], responseType = "") {
       conversationEntries.push({
         role,
         text: String(text || "").slice(0, 4000),
@@ -64,23 +83,43 @@
         // El contexto enviado al backend se limita por separado.
         products: Array.isArray(products) ? products : [],
         masters: Array.isArray(masters) ? masters.slice(0, 5) : [],
+        responseType: String(responseType || ""),
       });
       conversationEntries = conversationEntries.slice(-24);
       saveConversation();
     }
 
-    function contextProductIds() {
-      const lastResult = [...conversationEntries].reverse().find(entry =>
+    function isProfessionalFollowup(message) {
+      const normalized = String(message || "").toLocaleLowerCase("es-CL");
+      return /(?:maestr[oa]|profesional|especialista|tecnico|tecnica)/.test(normalized);
+    }
+
+    function contextualProductEntry(message) {
+      const results = [...conversationEntries].reverse().filter(entry =>
         entry.role === "assistant" && Array.isArray(entry.products) && entry.products.length
       );
+      if (!results.length) return null;
+      const isToolResult = entry => (
+        entry.responseType === "seguimiento_herramientas"
+        || (
+          !entry.responseType
+          && entry.products.every(product => /herramienta|protecci[oó]n/i.test(String(product.rol || "")))
+        )
+      );
+      if (isProfessionalFollowup(message) && isToolResult(results[0])) {
+        return results.find(entry => !isToolResult(entry)) || results[0];
+      }
+      return results[0];
+    }
+
+    function contextProductIds(message = "") {
+      const lastResult = contextualProductEntry(message);
       if (!lastResult) return [];
       return [...new Set(lastResult.products.map(product => Number(product.id)).filter(id => Number.isInteger(id) && id > 0))].slice(0, 60);
     }
 
-    function estimateContext() {
-      const lastResult = [...conversationEntries].reverse().find(entry =>
-        entry.role === "assistant" && Array.isArray(entry.products) && entry.products.length
-      );
+    function estimateContext(message = "") {
+      const lastResult = contextualProductEntry(message);
       if (!lastResult) return [];
       return lastResult.products.map(product => ({
         id: Number(product.id),
@@ -483,25 +522,13 @@
     }
 
     function renderSuggestions(items) {
-      if (!Array.isArray(items) || !items.length) {
-        suggestions.innerHTML = "";
-        input.placeholder = defaultInputPlaceholder;
-        return;
-      }
-      const examples = items.slice(0, 4);
-      suggestions.innerHTML = '<span style="flex-basis:100%;color:#657d8f;font-size:.6rem;font-weight:750">Puedes responder:</span>'
-        + examples.map(item => `<button type="button" data-suggestion="${escapeHtml(item)}"><i class="fa-regular fa-message"></i> ${escapeHtml(item)}</button>`).join("");
-      input.placeholder = `Ej.: ${String(examples[0]).slice(0, 140)}`;
+      suggestions.innerHTML = "";
     }
 
     function restoreInitialSuggestions() {
-      suggestions.innerHTML = initialSuggestionsHtml;
+      suggestions.innerHTML = "";
       suggestions.classList.remove("is-disabled");
-      suggestions.querySelectorAll("button").forEach(button => {
-        button.disabled = false;
-        button.setAttribute("aria-disabled", "false");
-      });
-      input.placeholder = defaultInputPlaceholder;
+      updateInputExample();
     }
 
     function setSuggestionsDisabled(disabled) {
@@ -549,8 +576,8 @@
           body: JSON.stringify({
             mensaje: message,
             historial: historyForRequest,
-            productos_contexto: contextProductIds(),
-            estimacion_contexto: estimateContext(),
+            productos_contexto: contextProductIds(message),
+            estimacion_contexto: estimateContext(message),
             modo_consulta: queryModeForRequest,
           }),
         });
@@ -564,7 +591,7 @@
         const answer = String(data.mensaje || "Cuéntame un poco más sobre tu proyecto.");
         addMessage("assistant", answer);
         rememberMessage("user", message);
-        rememberMessage("assistant", answer, data.productos, data.maestros);
+        rememberMessage("assistant", answer, data.productos, data.maestros, data.tipo);
         history.push({role: "assistant", content: answer});
         history = history.slice(-20);
         renderProducts(data.productos);

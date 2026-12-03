@@ -185,18 +185,10 @@
             <div id="chat-messages" class="chat-messages" aria-live="polite">
               <article class="chat-message assistant-message"><span class="message-avatar"><i class="fa-solid fa-robot"></i></span><div class="message-content"><p>Hola, soy el asistente SFI. Cu&eacute;ntame qu&eacute; necesitas para tu proyecto.</p></div></article>
             </div>
-            <div id="chat-suggestions" class="chat-suggestions" aria-label="Consultas de ejemplo">
-              <button type="button" data-open-visualizer><i class="fa-solid fa-camera"></i> Probar color en mi foto</button>
-              <button type="button" data-suggestion="Quiero pintar una habitación interior de 50 metros cuadrados"><i class="fa-solid fa-paint-roller"></i> Pintar 50 m&sup2;</button>
-              <button type="button" data-query-mode="producto" data-suggestion="Quiero buscar un producto"><i class="fa-solid fa-magnifying-glass"></i> Buscar un producto</button>
-              <button type="button" data-query-mode="herramienta" data-suggestion="Necesito ayuda para elegir una herramienta"><i class="fa-solid fa-screwdriver-wrench"></i> Elegir una herramienta</button>
-              <button type="button" data-query-mode="proyecto_reparacion" data-suggestion="Necesito ayuda con un proyecto o una reparación"><i class="fa-solid fa-hammer"></i> Proyecto o reparación</button>
-              <button type="button" data-query-mode="problema_cotidiano" data-suggestion="Tengo un problema en casa y no sé qué necesito"><i class="fa-solid fa-circle-question"></i> No sé qué necesito</button>
-            </div>
+            <div id="chat-suggestions" hidden></div>
             <div id="chat-error" class="chat-error" role="alert" hidden></div>
             <form id="assistant-form" class="chat-form">
               {% csrf_token %}
-              <button id="attach-paint-photo" class="chat-attach-button" type="button" aria-label="Adjuntar fotografía para probar pintura"><i class="fa-solid fa-camera"></i></button>
               <label class="visually-hidden" for="assistant-message">Escribe tu consulta</label>
               <textarea id="assistant-message" name="mensaje" rows="2" maxlength="700" placeholder="Ej.: Tengo un dormitorio de 50 m² y quiero pintarlo..." required></textarea>
               <button id="send-assistant-message" type="submit" aria-label="Enviar consulta"><i class="fa-solid fa-paper-plane"></i><span>Enviar</span></button>

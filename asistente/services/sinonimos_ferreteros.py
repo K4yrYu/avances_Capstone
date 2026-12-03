@@ -17,6 +17,122 @@ def _normalizar(texto):
     return ''.join(c for c in texto if not unicodedata.combining(c))
 
 
+PALABRAS_CONVERSACIONALES = {
+    'necesito', 'necesita', 'necesitas', 'quiero', 'quiere', 'busco',
+    'buscar', 'muestra', 'mostrar', 'recomienda', 'recomendar', 'ayuda',
+    'ayudar', 'guia', 'orienta', 'orientar', 'arreglar', 'reparar',
+    'instalar', 'cambiar', 'calcular', 'producto', 'productos', 'material',
+    'materiales', 'herramienta', 'herramientas', 'proyecto', 'proyectos',
+    'maestro', 'maestros', 'profesional', 'profesionales', 'pintar',
+    'pintura', 'sirve', 'servir', 'economico', 'economica', 'precio',
+    'cantidad', 'alternativa', 'alternativas',
+    # Vocabulario de intención y de proyectos usado antes de consultar el
+    # catálogo. Mantenerlo acotado evita corregir nombres comerciales.
+    'estandar', 'presupuesto', 'cotizar', 'comparar', 'explicar',
+    'construir', 'fabricar', 'armar', 'pegar', 'sellar', 'impermeabilizar',
+    'techo', 'techumbre', 'policarbonato', 'ceramica', 'porcelanato',
+    'piso', 'flotante', 'laminado', 'radier', 'quincho', 'mueble',
+    'mesa', 'silla', 'closet', 'repisas', 'madera', 'metal', 'hormigon', 'habitacion',
+    'superficie', 'pared', 'muro', 'color', 'adhesivo', 'pegamento',
+    'caneria', 'tuberia', 'manguera', 'lavadora', 'lavaplatos',
+    'desague', 'gasfiteria', 'electricidad', 'construccion',
+}
+
+# Errores fonéticos frecuentes en español que una distancia de edición
+# conservadora no puede resolver sin volverse demasiado permisiva.
+CORRECCIONES_FRECUENTES = {
+    'siya': 'silla',
+    'seramica': 'ceramica',
+    'gasfiter': 'gasfiteria',
+}
+
+
+def _distancia_damerau(valor, candidato):
+    """Distancia de edición con transposición de dos letras contiguas.
+
+    Se usa únicamente sobre los mejores candidatos ya filtrados. Así se
+    reconocen errores como ``ashedivo`` o ``lavdora`` sin comparar cada
+    palabra contra todo el catálogo mediante una operación costosa.
+    """
+    anterior = list(range(len(candidato) + 1))
+    anteanterior = None
+    for indice_valor, letra_valor in enumerate(valor, start=1):
+        actual = [indice_valor]
+        for indice_candidato, letra_candidato in enumerate(candidato, start=1):
+            actual.append(min(
+                actual[-1] + 1,
+                anterior[indice_candidato] + 1,
+                anterior[indice_candidato - 1] + (letra_valor != letra_candidato),
+            ))
+            if (
+                anteanterior is not None
+                and indice_valor > 1
+                and indice_candidato > 1
+                and letra_valor == candidato[indice_candidato - 2]
+                and valor[indice_valor - 2] == letra_candidato
+            ):
+                actual[-1] = min(actual[-1], anteanterior[indice_candidato - 2] + 1)
+        anteanterior, anterior = anterior, actual
+    return anterior[-1]
+
+
+def _correccion_inequivoca(normalizada, similitudes):
+    """Devuelve una corrección solo si hay un candidato claramente mejor."""
+    if not similitudes:
+        return ''
+    mejor_ratio, mejor = similitudes[0]
+    segundo_ratio = similitudes[1][0] if len(similitudes) > 1 else 0
+    if mejor_ratio >= 0.87 or (
+        mejor_ratio >= 0.84 and mejor_ratio - segundo_ratio >= 0.06
+    ):
+        return mejor
+
+    # Una edición en palabras medianas o dos en palabras largas son errores
+    # cotidianos razonables. También exigimos separación respecto del segundo
+    # candidato para no convertir una palabra válida en otra por accidente.
+    distancia_maxima = 1 if len(normalizada) < 7 else 2
+    distancia = _distancia_damerau(normalizada, mejor)
+    segundo_candidato = similitudes[1][1] if len(similitudes) > 1 else ''
+    segunda_distancia = (
+        _distancia_damerau(normalizada, segundo_candidato)
+        if segundo_candidato else distancia_maxima + 2
+    )
+    if distancia <= distancia_maxima and segunda_distancia > distancia:
+        return mejor
+    return ''
+
+
+def corregir_vocabulario_conversacional(texto):
+    """Corrige acciones comunes solo cuando la coincidencia es inequívoca.
+
+    No utiliza nombres comerciales ni códigos, por lo que tolera errores como
+    ``necsito`` o ``qiero`` sin modificar marcas, SKU ni medidas.
+    """
+    candidatos = sorted(PALABRAS_CONVERSACIONALES)
+
+    def corregir(coincidencia):
+        palabra = coincidencia.group(0)
+        normalizada = _normalizar(palabra)
+        if normalizada in CORRECCIONES_FRECUENTES:
+            return CORRECCIONES_FRECUENTES[normalizada]
+        if len(normalizada) < 5 or normalizada in PALABRAS_CONVERSACIONALES:
+            return palabra
+        similitudes = sorted(
+            (
+                (SequenceMatcher(None, normalizada, candidato).ratio(), candidato)
+                for candidato in candidatos
+                if candidato[0] == normalizada[0]
+            ),
+            reverse=True,
+        )
+        mejor = _correccion_inequivoca(normalizada, similitudes)
+        if mejor:
+            return mejor
+        return palabra
+
+    return re.sub(r'\b[a-záéíóúñü]+\b', corregir, str(texto or ''), flags=re.IGNORECASE)
+
+
 def corregir_terminos(palabras, vocabulario=()):
     """Corrige solo errores tipográficos con una coincidencia inequívoca.
 
@@ -51,10 +167,17 @@ def corregir_terminos(palabras, vocabulario=()):
             ),
             reverse=True,
         )
+        # Para el vocabulario amplio del catálogo mantenemos un umbral más
+        # estricto que para las intenciones conversacionales.
         mejor_ratio, mejor = coincidencias[0] if coincidencias else (0, '')
         segundo_ratio = coincidencias[1][0] if len(coincidencias) > 1 else 0
-        # Exigimos similitud alta y diferencia clara frente a otra alternativa.
-        if mejor_ratio >= 0.84 and mejor_ratio - segundo_ratio >= 0.08:
+        correccion = _correccion_inequivoca(normalizada, coincidencias[:5])
+        if (
+            mejor_ratio >= 0.84 and mejor_ratio - segundo_ratio >= 0.08
+        ) or (
+            correccion == mejor
+            and _distancia_damerau(normalizada, mejor) == 1
+        ):
             resultado.append(mejor)
         else:
             resultado.append(palabra)

@@ -622,8 +622,14 @@
       document.getElementById("paint-recommended-colors").hidden = true;
     }
 
-    attach.addEventListener("click", () => { setPhotoMode(true); fileInput.click(); });
-    document.querySelectorAll("[data-open-visualizer]").forEach(button => button.addEventListener("click", () => attach.click()));
+    const openPhotoVisualizer = () => {
+      setPhotoMode(true);
+      fileInput.click();
+    };
+    attach?.addEventListener("click", openPhotoVisualizer);
+    document.querySelectorAll("[data-open-visualizer]").forEach(
+      button => button.addEventListener("click", openPhotoVisualizer),
+    );
     close.addEventListener("click", () => { setPhotoMode(false); });
     fileInput.addEventListener("change", async () => {
       const file = fileInput.files && fileInput.files[0];

@@ -15,7 +15,8 @@ from .recomendacion_colores import (
     pinturas_compatibles,
 )
 from .sinonimos_ferreteros import (
-    anclas_semanticas, corregir_terminos, expandir_consulta,
+    anclas_semanticas, corregir_terminos, corregir_vocabulario_conversacional,
+    expandir_consulta,
 )
 from .planificador_proyectos import resolver_proyecto_generico, resolver_proyecto_techumbre
 from .situaciones_cotidianas import detectar_situacion_cotidiana
@@ -91,11 +92,12 @@ def _texto_normalizado(valor):
         'cainerias': 'canerias',
         'lavapaltos': 'lavaplatos',
     }
-    return re.sub(
+    texto = re.sub(
         r'\b(?:' + '|'.join(map(re.escape, correcciones_accion)) + r')\b',
         lambda coincidencia: correcciones_accion[coincidencia.group(0)],
         texto,
     )
+    return texto
 
 
 def _estado_superficie_pintura_desde_texto(texto):
@@ -2730,6 +2732,10 @@ def _resolver_seguimiento_reparacion_mueble_adhesivo(mensaje, historial=None):
 
 
 def _buscar_productos(consulta, limite=6):
+    # La correccion conversacional se aplica solo a la consulta. Ejecutarla
+    # desde ``_texto_normalizado`` haria que cada campo de cada producto
+    # repitiera comparaciones difusas en todas las busquedas.
+    consulta = corregir_vocabulario_conversacional(consulta)
     texto_portalampara = _texto_normalizado(consulta)
     if (re.search(r'\b(?:portalamparas?|soquetes?)\b', texto_portalampara)
             and re.search(r'\b(?:techo|cielo)\b', texto_portalampara)):
@@ -2806,7 +2812,15 @@ def _buscar_productos(consulta, limite=6):
         vocabulario_catalogo.update(re.findall(
             r'[\wáéíóúñü-]+',
             _texto_normalizado(
-                f'{producto.nombre} {producto.marca} {producto.modelo} {producto.categoria}'
+                ' '.join([
+                    producto.nombre,
+                    producto.marca,
+                    producto.modelo,
+                    producto.categoria,
+                    producto.descripcion,
+                    producto.uso_recomendado,
+                    str(producto.especificaciones or {}),
+                ])
             ),
         ))
 
@@ -6093,6 +6107,16 @@ def _resolver_accion_seguimiento(mensaje, productos_contexto):
                 'respirador reutilizable P95 con filtro',
                 'protector auditivo tipo copa 27 dB',
             ])
+        elif (
+            any(termino in contexto for termino in ('manguera', 'flexible'))
+            and any(termino in contexto for termino in (
+                'desague', 'lavadora', 'lavaplatos', 'lavamanos', 'gasfiteria',
+            ))
+        ):
+            # Una manguera sanitaria no requiere por defecto perforar ni cortar.
+            # Estas herramientas solo aplican si la conexion existente utiliza
+            # una abrazadera o necesita sujetar el terminal durante el ajuste.
+            consultas.extend(['destornillador conexion sanitaria', 'alicate conexion sanitaria'])
         elif any(termino in contexto for termino in (
             'techo', 'techumbre', 'zinc', 'teja', 'policarbonato', 'cubierta',
         )):
@@ -6118,6 +6142,12 @@ def _resolver_accion_seguimiento(mensaje, productos_contexto):
             'espatula acero': 'Extender, presionar y nivelar la pasta en grietas e imperfecciones.',
             'lija muro': 'Emparejar suavemente la superficie una vez que la pasta esté seca.',
             'pala': 'Mover y mezclar materiales para preparar la base del proyecto.',
+            'destornillador conexion sanitaria': (
+                'Ajustar una abrazadera solamente si la conexion de la manguera utiliza una.'
+            ),
+            'alicate conexion sanitaria': (
+                'Sujetar el terminal o una abrazadera compatible sin deformar la manguera.'
+            ),
             'nivel de burbuja aluminio 60 cm': (
                 'Comprobar nivel y planeidad durante la colocación.'
             ),
@@ -6177,6 +6207,8 @@ def _resolver_accion_seguimiento(mensaje, productos_contexto):
             'rodillo pintura': 'TEST-HER-ROD-23',
             'brocha pintura': 'TEST-HER-BRO-2',
             'bandeja para pintura': 'SFI-PIN-BAN-25',
+            'destornillador conexion sanitaria': 'SFI-HER-DES-JUE-6',
+            'alicate conexion sanitaria': 'SFI-HER-ALI-UNI-8',
         }
         for consulta in consultas:
             herramienta = Producto.objects.filter(
@@ -6199,6 +6231,8 @@ def _resolver_accion_seguimiento(mensaje, productos_contexto):
             herramientas_condicionales = {
                 'disco diamantado continuo porcelanato 115 mm',
                 'esmeril angular 4 1/2 pulgadas 850 W',
+                'destornillador conexion sanitaria',
+                'alicate conexion sanitaria',
             }
             elementos_proteccion = {
                 'rodillera espuma instalacion pisos',
@@ -6839,6 +6873,9 @@ def procesar_consulta(
     mensaje, historial, productos_contexto=None, modo_consulta='auto',
     estimacion_contexto=None,
 ):
+    # Corrige errores inequivocos en acciones comunes una sola vez antes de
+    # enrutar la solicitud. Marcas, SKU y medidas se conservan sin cambios.
+    mensaje = corregir_vocabulario_conversacional(mensaje)
     # Los avisos de riesgo preceden cualquier identificación o búsqueda.
     riesgo = detectar_situacion_cotidiana(mensaje)
     if riesgo and riesgo.get('tipo') == 'riesgo':

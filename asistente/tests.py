@@ -1136,7 +1136,7 @@ class AsistenteSfiTests(TestCase):
         self.assertContains(pagina, 'id="read-conversation"')
         self.assertContains(pagina, 'aria-label="Leer conversación completa"')
         self.assertContains(pagina, 'id="paint-workbench"')
-        self.assertContains(pagina, 'id="attach-paint-photo"')
+        self.assertNotContains(pagina, 'id="attach-paint-photo"')
         self.assertNotContains(pagina, 'id="catalog-paint-colors"')
         self.assertContains(pagina, reverse('api_consultar_asistente'))
         self.assertContains(pagina, reverse('api_analizar_foto_pintura'))
@@ -1155,11 +1155,12 @@ class AsistenteSfiTests(TestCase):
         )
         self.assertContains(pagina, 'id="apply-paint-mask"')
         self.assertContains(pagina, 'data-open-visualizer')
-        self.assertContains(pagina, 'Pintar 50 m&sup2;')
-        self.assertContains(pagina, 'data-query-mode="producto"')
-        self.assertContains(pagina, 'data-query-mode="herramienta"')
-        self.assertContains(pagina, 'data-query-mode="proyecto_reparacion"')
-        self.assertContains(pagina, 'data-query-mode="problema_cotidiano"')
+        self.assertContains(pagina, 'id="chat-suggestions" hidden')
+        self.assertNotContains(pagina, 'Pintar 50 m&sup2;')
+        self.assertNotContains(pagina, 'data-query-mode="producto"')
+        self.assertNotContains(pagina, 'data-query-mode="herramienta"')
+        self.assertNotContains(pagina, 'data-query-mode="proyecto_reparacion"')
+        self.assertNotContains(pagina, 'data-query-mode="problema_cotidiano"')
         self.assertNotContains(pagina, 'data-suggestion="Quiero renovar mi baño"')
         self.assertNotContains(pagina, reverse('mi_historial_compras'))
         self.assertContains(pagina, 'Compra protegida con Webpay')
@@ -3067,6 +3068,61 @@ class SinonimosYBusquedaSemanticaTests(TestCase):
 
         self.assertEqual(corregir_terminos(['flesometro']), ['flexometro'])
         self.assertEqual(corregir_terminos(['pituto']), ['pituto'])
+
+    def test_corrige_errores_conversacionales_sin_cambiar_marcas(self):
+        from .services.sinonimos_ferreteros import corregir_vocabulario_conversacional
+
+        texto = corregir_vocabulario_conversacional(
+            'necsito un prodcuto y qiero ayuda con SikaBond'
+        )
+
+        self.assertEqual(
+            texto,
+            'necesito un producto y quiero ayuda con SikaBond',
+        )
+
+    def test_corrige_errores_comunes_en_consultas_y_proyectos(self):
+        from .services.sinonimos_ferreteros import corregir_vocabulario_conversacional
+
+        texto = corregir_vocabulario_conversacional(
+            'nesecito un ashedivo para repaarar una siya de madrea'
+        )
+
+        self.assertEqual(
+            texto,
+            'necesito un adhesivo para reparar una silla de madera',
+        )
+
+    def test_tolera_errores_sin_modificar_marca_sku_ni_medidas(self):
+        from .services.sinonimos_ferreteros import corregir_vocabulario_conversacional
+
+        texto = corregir_vocabulario_conversacional(
+            'qiero polycarbonato SikaBond ABC-123 de 2x3m'
+        )
+
+        self.assertEqual(
+            texto,
+            'quiero policarbonato SikaBond ABC-123 de 2x3m',
+        )
+
+    def test_busqueda_tolera_errores_en_intencion_y_producto(self):
+        from .services.asistente_sfi import _buscar_productos
+
+        manguera = Producto.objects.create(
+            nombre='Manguera desagüe corrugada 40 mm x 1,5 m prueba',
+            descripcion='Manguera de descarga para instalaciones compatibles.',
+            precio=5990,
+            stock=10,
+            categoria='Gasfitería',
+            uso_recomendado='Descarga de agua de lavadora.',
+            especificaciones={'Proyectos sugeridos': 'lavadora'},
+            activo=True,
+        )
+
+        resultados = _buscar_productos('necsito una manguera para lavdora')
+
+        self.assertTrue(resultados)
+        self.assertEqual(resultados[0].pk, manguera.pk)
 
     def test_expandir_flexometro_agrega_cinta_metrica(self):
         expandidas, agregados = expandir_consulta(['flexometro'])
@@ -7161,6 +7217,45 @@ class PlanificadorGenericoProyectosTests(TestCase):
             for item in resultado['productos']
         ))
         self.assertIn('Aplicar barniz o pintura', resultado['mensaje'])
+
+    def test_manguera_desague_no_recomienda_taladro_y_deriva_a_gasfiteria(self):
+        from .services.asistente_sfi import _resolver_accion_seguimiento
+
+        manguera = Producto.objects.create(
+            nombre='Manguera desagüe lavadora prueba 40 mm',
+            descripcion='Manguera sanitaria para descarga de lavadora.',
+            uso_recomendado='Conectar el desagüe de una lavadora compatible.',
+            precio=3990, stock=10, categoria='Gasfitería', activo=True,
+        )
+        Producto.objects.update_or_create(
+            sku='SFI-HER-DES-JUE-6',
+            defaults={
+                'nombre': 'Juego destornilladores prueba', 'descripcion': 'Herramienta.',
+                'precio': 4990, 'stock': 10, 'categoria': 'Herramientas', 'activo': True,
+            },
+        )
+        Producto.objects.update_or_create(
+            sku='SFI-HER-ALI-UNI-8',
+            defaults={
+                'nombre': 'Alicate universal prueba', 'descripcion': 'Herramienta.',
+                'precio': 5990, 'stock': 10, 'categoria': 'Herramientas', 'activo': True,
+            },
+        )
+
+        herramientas = _resolver_accion_seguimiento(
+            '¿Qué herramienta necesito para instalarlo?', [manguera.pk],
+        )
+        nombres = ' '.join(item['nombre'].casefold() for item in herramientas['productos'])
+        self.assertIn('destornillador', nombres)
+        self.assertIn('alicate', nombres)
+        self.assertNotIn('taladro', nombres)
+        self.assertNotIn('cinta métrica', nombres)
+        self.assertTrue(all(item['es_opcional'] for item in herramientas['productos']))
+
+        maestro = _resolver_accion_seguimiento(
+            '¿Qué maestro realiza este trabajo?', [manguera.pk],
+        )
+        self.assertIn('especialidad principal es Gasfitería', maestro['mensaje'])
 
     def test_pegamento_generico_no_se_convierte_en_adhesivo_ceramico(self):
         from .services.sinonimos_ferreteros import expandir_consulta
